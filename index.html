@@ -1366,6 +1366,11 @@
                 <span id="ui-enemy-bank" class="hud-value">0</span>
                 <span id="ui-nest-located" class="hud-value"></span>
             </div>
+            <!-- GROUND CONTROL: territory share (hidden unless the feature is on) -->
+            <div class="hud-top-section hidden" id="hud-ground-wrap" style="color: var(--green);">
+                <span class="hud-label">GROUND</span>
+                <span id="ui-ground" class="hud-value">0%</span>
+            </div>
             <div id="ui-boost-active" class="hud-boost-badge" style="visibility: hidden;">BOOST</div>
             <div id="ui-mutator-badge" class="hud-mutator-badge" style="visibility: hidden; margin-left: 5px;">MUTATOR</div>
         </div>
@@ -3033,6 +3038,16 @@
                 <div style="display: flex; align-items: center; justify-content: space-between;">
                     <span style="font-size: 11px; color: #e0f7fa;">God Mode</span>
                     <button class="neon-btn" id="btn-dev-godmode" onclick="game.devToggleGodMode()" style="margin: 0; font-size: 10px; padding: 4px 10px; border-color: var(--red); color: var(--red);">DISABLED</button>
+                </div>
+                <!-- GROUND CONTROL: flip the territory feature live (Normal/HORDE/sandbox start ON) -->
+                <div style="display: flex; align-items: center; justify-content: space-between;">
+                    <span style="font-size: 11px; color: #e0f7fa;">Ground Control (territory)</span>
+                    <button class="neon-btn" id="btn-dev-ground" onclick="game.devToggleGroundControl()" style="margin: 0; font-size: 10px; padding: 4px 10px; border-color: var(--red); color: var(--red);">DISABLED</button>
+                </div>
+                <!-- GROUND CONTROL: liquid-tile style A/B (render-only, never taints; flips + rebakes live) -->
+                <div style="display: flex; align-items: center; justify-content: space-between;">
+                    <span style="font-size: 11px; color: #e0f7fa;">Ground Control style</span>
+                    <button class="neon-btn" id="btn-dev-gc-style" onclick="game.devToggleGcStyle()" style="margin: 0; font-size: 10px; padding: 4px 10px; border-color: var(--green); color: var(--green);">LIQUID</button>
                 </div>
                 <!-- RESTED-DEBUG-START render-only rested debug shapes (easy delete: this block + flag + methods) -->
                 <div style="display: flex; align-items: center; justify-content: space-between;">
@@ -15845,6 +15860,63 @@ class MapGen {
                 ctx.fillRect(cx - radius - cam.x, cy - radius - cam.y, radius * 2, radius * 2);
             }
         }
+        // GROUND CONTROL: territory tiles sit under the grid lines (canvas
+        // twin of _pixiDrawGround -- the same shared bake canvas, one blit).
+        {
+            const gc = (typeof game !== 'undefined' && game) ? game.groundControl : null;
+            if (gc && gc.enabled) {
+                const bake = gc.ensureBake();
+                gc.flushBake();
+                const px = gc.cell / gc.bakePx;
+                ctx.save();
+                // Liquid bakes smooth gradients -> let the blit smooth the
+                // upscale; the legacy style stays nearest (crisp squares).
+                // Scoped to this blit only (save/restore below).
+                ctx.imageSmoothingEnabled = !!GROUND_CONTROL_TUNING.LIQUID_STYLE;
+                // Pool layer (liquid only): the smooth owned-region contour,
+                // under the per-cell transient bake.
+                if (GROUND_CONTROL_TUNING.LIQUID_STYLE) {
+                    const pool = gc.ensurePool();
+                    if (pool) {
+                        const qpx = gc.cell / gc.poolPx;
+                        ctx.drawImage(pool, 0, 0, gc.W * gc.poolPx * qpx, gc.H * gc.poolPx * qpx);
+                    }
+                }
+                ctx.drawImage(bake, 0, 0, gc.W * gc.bakePx * px, gc.H * gc.bakePx * px);
+                // Capture ripple (canvas twin of the Pixi Graphics ripple):
+                // radial-gradient fill flash + three staggered rings.
+                const ring = game._gcRing;
+                if (ring) {
+                    const RIP = GROUND_CONTROL_TUNING.RIPPLE_S;
+                    const age = (game.gameTime || 0) - ring.t0;
+                    if (age >= 0 && age < RIP) {
+                        const ff = age / (RIP * 0.34);
+                        if (ff < 1) {
+                            const fr = 30 + ff * ring.r * 0.55;
+                            const fg = ctx.createRadialGradient(ring.x, ring.y, 0, ring.x, ring.y, fr);
+                            fg.addColorStop(0, 'rgba(57, 255, 20, ' + (0.20 * (1 - ff)).toFixed(3) + ')');
+                            fg.addColorStop(1, 'rgba(57, 255, 20, 0)');
+                            ctx.fillStyle = fg;
+                            ctx.beginPath();
+                            ctx.arc(ring.x, ring.y, fr, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                        for (let k = 0; k < 3; k++) {
+                            const a2 = age - k * 0.085;
+                            const life = RIP - k * 0.085;
+                            if (a2 < 0 || a2 >= life) continue;
+                            const f = a2 / life;
+                            ctx.strokeStyle = 'rgba(57, 255, 20, ' + ((k === 0 ? 0.9 : 0.55) * (1 - f)).toFixed(3) + ')';
+                            ctx.lineWidth = k === 0 ? 3 : 2;
+                            ctx.beginPath();
+                            ctx.arc(ring.x, ring.y, 34 + f * ring.r * (1 - k * 0.14), 0, Math.PI * 2);
+                            ctx.stroke();
+                        }
+                    }
+                }
+                ctx.restore();
+            }
+        }
         if (this.biome.splitTheme) {
             let grad = ctx.createLinearGradient(0, 0, viewportW, 0);
             grad.addColorStop(0, 'rgba(255, 42, 95, 0.12)');
@@ -19096,6 +19168,16 @@ function buildTweakRegistry() {
     TW('Lighting', 'EXPO_TUNING.TAU_DOWN', EXPO_TUNING, 'TAU_DOWN', 0.02, 0.5, 0.01);
     TW('Lighting', 'EXPO_TUNING.MAX_T', EXPO_TUNING, 'MAX_T', 0, 0.4, 0.01);
     TW('Lighting', 'EXPO_TUNING.HOLD', EXPO_TUNING, 'HOLD', 0, 0.5, 0.01);
+    // --- Ground Control (territory capture on the floor grid) ---
+    TW('Ground', 'GROUND_CONTROL_TUNING.WET_MAX_CELLS', GROUND_CONTROL_TUNING, 'WET_MAX_CELLS', 8, 200, 1);
+    TW('Ground', 'GROUND_CONTROL_TUNING.RECLAIM_LAYERS', GROUND_CONTROL_TUNING, 'RECLAIM_LAYERS', 0, 6, 1);
+    TW('Ground', 'GROUND_CONTROL_TUNING.RECLAIM_MAX_FRAC', GROUND_CONTROL_TUNING, 'RECLAIM_MAX_FRAC', 0, 1, 0.05);
+    TW('Ground', 'GROUND_CONTROL_TUNING.CLEAR_BONUS_MAX', GROUND_CONTROL_TUNING, 'CLEAR_BONUS_MAX', 0, 3, 0.1);
+    TW('Ground', 'GROUND_CONTROL_TUNING.CASH_BASE', GROUND_CONTROL_TUNING, 'CASH_BASE', 0, 1000, 10);
+    TW('Ground', 'GROUND_CONTROL_TUNING.CASH_PER_WAVE', GROUND_CONTROL_TUNING, 'CASH_PER_WAVE', 0, 300, 5);
+    TW('Ground', 'GROUND_CONTROL_TUNING.BREACH_RADIUS_CELLS', GROUND_CONTROL_TUNING, 'BREACH_RADIUS_CELLS', 0, 12, 1);
+    TW('Ground', 'GROUND_CONTROL_TUNING.SCENT_FADE_S', GROUND_CONTROL_TUNING, 'SCENT_FADE_S', 1, 30, 0.5);
+    TW('Ground', 'GROUND_CONTROL_TUNING.GUARD_FRAC', GROUND_CONTROL_TUNING, 'GUARD_FRAC', 0.1, 1, 0.05);
     // --- World breathe ---
     TW('World', 'WORLD_BREATHE.CANOPY_PX', WORLD_BREATHE, 'CANOPY_PX', 0, 6, 0.1);
     TW('World', 'WORLD_BREATHE.BUSH_PX', WORLD_BREATHE, 'BUSH_PX', 0, 3, 0.1);
@@ -44125,6 +44207,983 @@ const MARK_TYPE_DEPTH = {
 // scales together. Consumed by setUIScale.
 const UI_SCALE_ROOTS = ['start-screen', 'shop-screen', 'pause-screen', 'debrief-screen', 'chaos-draft-screen', 'perk-screen', 'extmags-screen', 'ui-layer'];
 
+// ==== GROUND CONTROL: territory capture on the floor grid ====
+// The 60px floor grid (drawFloorCanvas / drawPixiFloor -- purely cosmetic
+// until now) gets a data layer. ONE RULE: a region becomes the player's when
+// no living enemy can reach it and it touches the player's wet paint or
+// owned ground. Footsteps leave WET paint; enemies erase wet paint by
+// walking on it; enclosing an area dries the border and fills the inside.
+// Walls are NOT in this grid: they are destructible, so they never close a
+// capture and never shield territory -- only the map edge does both.
+// NON-PHYSICAL: nothing here blocks movement, bullets, LOS or nav. Readers
+// are the spawn sites (no spawns on owned ground), the wave-clear payout
+// and the two floor render twins. Zero steady-state allocation: every
+// buffer is a typed array built once per run and visited by stamp.
+const GROUND_CONTROL_TUNING = {
+    CELL: 60,                 // px -- MUST equal the floor grid's minor pitch
+    WET_MAX_CELLS: 48,        // wet trail length per player (~2880px of travel)
+    SCENT_FADE_S: 8,          // enemy trail lifetime (seconds)
+    RECLAIM_LAYERS: 2,        // cells taken per wave from each open side
+    RECLAIM_MAX_FRAC: 0.25,   // ...but never more than this share of owned ground
+    CLEAR_BONUS_MAX: 1.0,     // payout multiplier at 100% owned (1.0 = +100%)
+    CASH_BASE: 100,           // cash bonus at wave 1 / 100% owned
+    CASH_PER_WAVE: 30,        // cash bonus growth per wave
+    BAND_LAYERS: 2,           // spawn band depth (cells) at the map edge
+    BREACH_RADIUS_CELLS: 4,   // burn radius around a breach spawn
+    BAKE_PX: 24,              // liquid-style bake pixels per cell (size ladder 24->12->6->4, cap 4096)
+    BAKE_PX_LEGACY: 8,        // the flat-style bake resolution (A/B parity with the pre-liquid look)
+    POOL_PX: 24,              // owned-pool contour canvas resolution per cell (ladder 24->12->6->4, cap 4096)
+    LIQUID_STYLE: true,       // pseudo-3D liquid tile rendering (dev A/B: btn-dev-gc-style); false = flat legacy cells
+    GUARD_FRAC: 0.5,          // a seal never captures a region bigger than this share of the open ground (the mass-capture guard)
+    RIPPLE_S: 0.7,            // capture ripple lifetime (seconds of game time): flash + 3 staggered rings
+    COLOR_OWNED: 'rgba(57, 255, 20, 0.12)',
+    COLOR_SEAM: 'rgba(0, 48, 0, 0.28)',
+    COLOR_EDGE: 'rgba(57, 255, 20, 0.55)',
+    COLOR_WET: 'rgba(125, 255, 90, 0.32)',
+    COLOR_WET_EDGE: 'rgba(233, 255, 224, 0.55)',
+    COLOR_CONTESTED: 'rgba(255, 42, 95, 0.26)',
+    COLOR_CONTESTED_EDGE: 'rgba(255, 42, 95, 0.62)',
+    COLOR_SCENT: '255, 42, 95',
+    // Liquid palette (luminance variation of the locked green -- no new hues):
+    // bump (top-left bright / bottom-right dark), meniscus rim (the bright
+    // bead a frontier holds against un-owned ground) and its soft inner glow.
+    LIQ_BUMP_HI: 'rgba(214, 255, 196, 0.09)',
+    LIQ_BUMP_LO: 'rgba(0, 24, 4, 0.12)',
+    LIQ_RIM: 'rgba(150, 255, 120, 0.60)',
+    LIQ_GLOW: 'rgba(57, 255, 20, 0.14)',
+    LIQ_WET_BASE: 'rgba(125, 255, 90, 0.14)',  // wet beads read LIGHTER than the pool: transparency, not white pigment
+};
+// Cell states (GroundControl.state)
+const GC_NONE = 0, GC_WET1 = 1, GC_WET2 = 2, GC_OWNED = 3, GC_VOID = 4;
+
+class GroundControl {
+    constructor(map) {
+        const T = GROUND_CONTROL_TUNING;
+        const C = T.CELL;
+        this.map = map;
+        this.cell = C;
+        this.W = Math.max(1, Math.ceil(map.width / C));
+        this.H = Math.max(1, Math.ceil(map.height / C));
+        const n = this.W * this.H;
+        this.n = n;
+        this.state = new Uint8Array(n);
+        this.scent = new Uint8Array(n);
+        this.mark = new Uint32Array(n);
+        this.queue = new Int32Array(n);
+        this.depth = new Uint8Array(n);
+        this.hStamp = new Uint32Array(n);
+        this.hCur = new Int32Array(512);
+        this.hPrev = new Int32Array(512);
+        this.hCurN = 0;
+        this.hPrevN = 0;
+        this.dirtyFlag = new Uint8Array(n);
+        this.dirtyList = new Int32Array(n);
+        this.dirtyN = 0;
+        const cap = Math.max(1, T.WET_MAX_CELLS | 0);
+        this.trail = [new Int32Array(cap), new Int32Array(cap)];
+        this.trailHead = [0, 0];
+        this.trailLen = [0, 0];
+        this.prevCell = [-1, -1];
+        this.pass = 0;
+        this.tickId = 0;
+        this.owned = 0;
+        this.rev = 0;
+        this.sealCount = 0;
+        this.breachCount = 0;
+        this.lastSeal = null;
+        this.lastReclaim = null;
+        this.lastBreach = null;
+        this.dirty = false;
+        this.seedsDirty = true;
+        this.scentAlive = false;
+        this.scentT = 0;
+        // Contested tell channel (render-only, set by the seal pass): 2 = a
+        // sealed pocket with enemies inside -- the stroke sealed but did not
+        // capture. Recomputed every seal pass.
+        this.preview = new Uint8Array(n);
+        this._previewPrev = [];
+        this.previewActive = false;
+        this.scentStep = Math.max(1, Math.round(255 * 0.25 / Math.max(0.5, T.SCENT_FADE_S)));
+        this.enabled = false;
+        this.bake = null;
+        this.bctx = null;
+        this.poolCv = null;
+        this.poolCtx = null;
+        this.poolPx = 8;
+        this.poolDirty = true;
+        this.applyBakeStyle();
+        this.breachWave = -1;
+        // VOID: platform decks (floorAt === 2) -- never painted, owned or
+        // crossed. No platforms (most maps) = nothing built, nothing paid.
+        this.voidCount = 0;
+        if (map.platforms && map.platforms.length) {
+            for (let j = 0; j < this.H; j++) {
+                for (let i = 0; i < this.W; i++) {
+                    if (map.floorAt(i * C + C * 0.5, j * C + C * 0.5) === 2) {
+                        this.state[j * this.W + i] = GC_VOID;
+                        this.voidCount++;
+                    }
+                }
+            }
+        }
+        this.openTotal = n - this.voidCount;
+        this._buildBand();
+        this._scentStyles();
+    }
+
+    // ---- cell helpers -----------------------------------------------------
+    idx(x, y) {
+        let i = Math.floor(x / this.cell), j = Math.floor(y / this.cell);
+        if (!(i >= 0)) i = 0; else if (i >= this.W) i = this.W - 1;
+        if (!(j >= 0)) j = 0; else if (j >= this.H) j = this.H - 1;
+        return j * this.W + i;
+    }
+    cellX(c) { return (c % this.W) * this.cell + this.cell * 0.5; }
+    cellY(c) { return ((c - (c % this.W)) / this.W) * this.cell + this.cell * 0.5; }
+    // 0 = un-owned, 1 = wet paint, 2 = owned
+    ownerAt(x, y) {
+        const s = this.state[this.idx(x, y)];
+        return s === GC_OWNED ? 2 : ((s === GC_WET1 || s === GC_WET2) ? 1 : 0);
+    }
+    // The one spawn predicate. True unless the feature is on and the cell
+    // is owned ground.
+    spawnAllowed(x, y) {
+        if (!this.enabled) return true;
+        return this.state[this.idx(x, y)] !== GC_OWNED;
+    }
+    ownedFraction() {
+        return this.openTotal > 0 ? this.owned / this.openTotal : 0;
+    }
+    _mark(c) {
+        if (!this.dirtyFlag[c]) { this.dirtyFlag[c] = 1; this.dirtyList[this.dirtyN++] = c; }
+    }
+
+    // ---- spawn band (the outer cell layers enemies spawn into) -----------
+    _buildBand() {
+        const B = Math.max(1, GROUND_CONTROL_TUNING.BAND_LAYERS | 0), W = this.W, H = this.H;
+        let count = 0;
+        for (let j = 0; j < H; j++) {
+            for (let i = 0; i < W; i++) {
+                if (i < B || j < B || i >= W - B || j >= H - B) count++;
+            }
+        }
+        this.bandAll = new Int32Array(count);
+        let k = 0;
+        for (let j = 0; j < H; j++) {
+            for (let i = 0; i < W; i++) {
+                if (i < B || j < B || i >= W - B || j >= H - B) {
+                    const c = j * this.W + i;
+                    if (this.state[c] !== GC_VOID) this.bandAll[k++] = c;
+                }
+            }
+        }
+        this.bandN = k;
+        this.bandFree = new Int32Array(k);
+        this.bandFreeN = 0;
+        this.bandRev = -1;
+    }
+    _refreshBandFree() {
+        if (this.bandRev === this.rev) return;
+        const st = this.state;
+        let k = 0;
+        for (let i = 0; i < this.bandN; i++) {
+            const c = this.bandAll[i];
+            if (st[c] !== GC_OWNED) this.bandFree[k++] = c;
+        }
+        this.bandFreeN = k;
+        this.bandRev = this.rev;
+    }
+    // Tier 2: a random free band cell, preferring one clear of the players.
+    // Returns a flat cell index, or -1 when the band is fully owned.
+    pickFreeBandCell(R, players) {
+        this._refreshBandFree();
+        const n = this.bandFreeN;
+        if (n <= 0) return -1;
+        const rnd = R || Math.random;
+        let c = this.bandFree[0];
+        for (let t = 0; t < 8; t++) {
+            const cand = this.bandFree[(rnd() * n) | 0];
+            c = cand;
+            if (this._clearOfPlayers(cand, players)) break;
+        }
+        return c;
+    }
+    // Tier 3: the band cell farthest from every living player.
+    pickBreachCell(players) {
+        let best = -1, bestD = -1;
+        for (let k = 0; k < this.bandN; k++) {
+            const c = this.bandAll[k];
+            const md = this._minPlayerDistSq(c, players);
+            if (md > bestD) { bestD = md; best = c; }
+        }
+        return best;
+    }
+    _minPlayerDistSq(c, players) {
+        let md = Infinity;
+        if (players) {
+            for (let p = 0; p < players.length; p++) {
+                const pl = players[p];
+                if (!pl || pl.dead) continue;
+                const dx = this.cellX(c) - pl.x, dy = this.cellY(c) - pl.y;
+                const d = dx * dx + dy * dy;
+                if (d < md) md = d;
+            }
+        }
+        return md === Infinity ? 0 : md;
+    }
+    _clearOfPlayers(c, players) {
+        if (!players) return true;
+        for (let p = 0; p < players.length; p++) {
+            const pl = players[p];
+            if (!pl || pl.dead) continue;
+            if (Math.hypot(this.cellX(c) - pl.x, this.cellY(c) - pl.y) < 350) return false;
+        }
+        return true;
+    }
+    // Tier 3 consequence: owned ground (and wet paint) near the spawn goes
+    // back to NONE and flashes red. An enemy that must land inside the
+    // player's territory burns its way in.
+    breachAt(x, y) {
+        const c0 = this.idx(x, y), W = this.W, H = this.H, st = this.state;
+        const R = Math.max(0, GROUND_CONTROL_TUNING.BREACH_RADIUS_CELLS | 0), R2 = R * R + R;
+        const i0 = c0 % W, j0 = (c0 - i0) / W;
+        let burned = 0;
+        for (let j = Math.max(0, j0 - R); j <= Math.min(H - 1, j0 + R); j++) {
+            for (let i = Math.max(0, i0 - R); i <= Math.min(W - 1, i0 + R); i++) {
+                const di = i - i0, dj = j - j0;
+                if (di * di + dj * dj > R2) continue;
+                const c = j * W + i, s = st[c];
+                if (s === GC_OWNED || s === GC_WET1 || s === GC_WET2) {
+                    if (s === GC_OWNED) this.owned--;
+                    st[c] = GC_NONE;
+                    this.scent[c] = 255;
+                    this.scentAlive = true;
+                    this._mark(c);
+                    burned++;
+                }
+            }
+        }
+        if (burned) {
+            this.rev++;
+            this.poolDirty = true;   // the owned set moved: the pool contour rebuilds on next draw
+            this.breachCount++;
+            this.lastBreach = { x, y, cells: burned };
+        }
+        this.seedsDirty = true;
+        return burned;
+    }
+
+    // ---- painting ---------------------------------------------------------
+    // Call order per tick: startTick(dt, players) -> hostile(e) per living
+    // hostile / enemy structure -> endTick().
+    startTick(dt, players) {
+        this.tickId++;
+        for (let k = 0; k < 2; k++) {
+            const p = players[k];
+            if (!p) { this.prevCell[k] = -1; continue; }
+            if (p.dead) {
+                // Death evaporates this player's wet trail; owned ground stays.
+                this.prevCell[k] = -1;
+                if (this.trailLen[k]) { this._trailClear(k); this.dirty = true; }
+                continue;
+            }
+            // On a deck: no paint, and no line back to the last ground cell.
+            if (this.map.floorAt(p.x, p.y) === 2) { this.prevCell[k] = -1; continue; }
+            const c = this.idx(p.x, p.y);
+            this._paintWalk(this.prevCell[k], c, k);
+            this.prevCell[k] = c;
+        }
+        this.hCurN = 0;
+        this.scentT += dt;
+    }
+    _paintWalk(p0, p1, team) {
+        const W = this.W;
+        if (p0 < 0) { this._wet(p1, team); return; }
+        let ci = p0 % W, cj = (p0 - ci) / W;
+        const ti = p1 % W, tj = (p1 - ti) / W;
+        // A jump of more than 6 cells on either axis is a respawn/teleport:
+        // paint only the landing cell, never a line across the map. (Axis
+        // span, not Manhattan -- a fast diagonal is still ordinary movement.)
+        if (Math.abs(ti - ci) > 6 || Math.abs(tj - cj) > 6) { this._wet(p1, team); return; }
+        let guard = 0;
+        while ((ci !== ti || cj !== tj) && guard++ < 32) {
+            // Step the axis with the larger remaining delta so the painted
+            // chain stays 4-connected (no diagonal-only links for the flood
+            // to leak through).
+            if (Math.abs(ti - ci) >= Math.abs(tj - cj)) ci += (ti > ci) ? 1 : -1;
+            else cj += (tj > cj) ? 1 : -1;
+            this._wet(cj * W + ci, team);
+        }
+    }
+    _wet(c, team) {
+        const s = this.state[c];
+        if (s !== GC_NONE) return;   // void, owned, or already wet (either player)
+        this.state[c] = team + 1;
+        const max = this.trail[team].length;
+        if (this.trailLen[team] >= max) this._trailEvictOldest(team);
+        this.trail[team][(this.trailHead[team] + this.trailLen[team]) % max] = c;
+        this.trailLen[team]++;
+        this._mark(c);
+        this.dirty = true;
+    }
+    _trailEvictOldest(team) {
+        const max = this.trail[team].length, buf = this.trail[team];
+        while (this.trailLen[team] > 0) {
+            const c = buf[this.trailHead[team]];
+            this.trailHead[team] = (this.trailHead[team] + 1) % max;
+            this.trailLen[team]--;
+            // Lazily skip entries whose cell already dried or was erased.
+            if (this.state[c] === team + 1) {
+                this.state[c] = GC_NONE;
+                this._mark(c);
+                break;
+            }
+        }
+    }
+    _trailClear(team) {
+        const max = this.trail[team].length, buf = this.trail[team];
+        for (let k = 0; k < this.trailLen[team]; k++) {
+            const c = buf[(this.trailHead[team] + k) % max];
+            if (this.state[c] === team + 1) { this.state[c] = GC_NONE; this._mark(c); }
+        }
+        this.trailLen[team] = 0;
+        this.trailHead[team] = 0;
+    }
+    // A living hostile (isStruct false) erases wet paint under it, leaves a
+    // fading scent, and seeds the seal flood. Enemy structures only seed.
+    hostile(e, isStruct) {
+        if (!e || this.hCurN >= this.hCur.length) return;
+        const id = this.tickId, c = this.idx(e.x, e.y);
+        const s = this.state[c];
+        if (s === GC_WET1 || s === GC_WET2) {
+            this.state[c] = GC_NONE;
+            this._mark(c);
+            this.dirty = true;
+        }
+        if (!isStruct && this.scent[c] < 255) {
+            this.scent[c] = 255;
+            this._mark(c);
+            this.scentAlive = true;
+        }
+        const st = this.hStamp[c];
+        if (st !== id) {
+            if (st !== id - 1) this.seedsDirty = true;
+            this.hStamp[c] = id;
+        }
+        this.hCur[this.hCurN++] = c;
+    }
+    endTick() {
+        const id = this.tickId;
+        for (let k = 0; k < this.hPrevN; k++) {
+            if (this.hStamp[this.hPrev[k]] !== id) { this.seedsDirty = true; break; }
+        }
+        const t = this.hPrev;
+        this.hPrev = this.hCur;
+        this.hCur = t;
+        this.hPrevN = this.hCurN;
+        this.hCurN = 0;
+        // The seal pass needs at least one enemy seed: with nothing alive
+        // (prep, wave end) no capture is evaluated, so paint laid while the
+        // map is quiet only counts once an enemy arrives.
+        if ((this.dirty || this.seedsDirty) && this.hPrevN > 0) this.seal();
+        this.dirty = false;
+        this.seedsDirty = false;
+        if (this.scentAlive && this.scentT >= 0.25) {
+            this.scentT = 0;
+            this._fadeScent();
+        }
+    }
+    _fadeScent() {
+        const sc = this.scent, step = this.scentStep;
+        let alive = false;
+        for (let c = 0; c < this.n; c++) {
+            const v = sc[c];
+            if (!v) continue;
+            const v2 = v > step ? v - step : 0;
+            sc[c] = v2;
+            this._mark(c);
+            if (v2) alive = true;
+        }
+        this.scentAlive = alive;
+    }
+
+    // ---- the seal pass ----------------------------------------------------
+    // Flood 4-connected from every enemy seed through NONE cells. WET, OWNED,
+    // VOID and the map edge block. Each unreached region that touches WET or
+    // OWNED is captured; WET cells beside a captured cell dry to OWNED.
+    seal() {
+        const W = this.W, H = this.H, st = this.state, mark = this.mark, q = this.queue;
+        const id = (this.pass += 2);
+        let qh = 0, qt = 0;
+        for (let k = 0; k < this.hPrevN; k++) {
+            const c = this.hPrev[k], i = c % W, j = (c - i) / W;
+            qt = this._pushSeed(q, qt, c, id);
+            if (i > 0) qt = this._pushSeed(q, qt, c - 1, id);
+            if (i < W - 1) qt = this._pushSeed(q, qt, c + 1, id);
+            if (j > 0) qt = this._pushSeed(q, qt, c - W, id);
+            if (j < H - 1) qt = this._pushSeed(q, qt, c + W, id);
+        }
+        while (qh < qt) {
+            const c = q[qh++], i = c % W, j = (c - i) / W;
+            if (i > 0) qt = this._pushSeed(q, qt, c - 1, id);
+            if (i < W - 1) qt = this._pushSeed(q, qt, c + 1, id);
+            if (j > 0) qt = this._pushSeed(q, qt, c - W, id);
+            if (j < H - 1) qt = this._pushSeed(q, qt, c + W, id);
+        }
+        // A flood that reached nothing has no effective seed (every enemy is
+        // boxed in): nothing is "cut off", so nothing is captured.
+        if (qt === 0) return;
+        const id2 = id + 1;
+        let captured = 0, sx = 0, sy = 0, dried = 0;
+        // Captured + dried cells of this pass, so the isthmus pass below can
+        // see the whole border (stroke cells dry AFTER the flip loop).
+        const list = this._sealList || (this._sealList = []);
+        list.length = 0;
+        for (let c0 = 0; c0 < this.n; c0++) {
+            if (st[c0] !== GC_NONE || mark[c0] === id || mark[c0] === id2) continue;
+            qh = 0;
+            qt = 0;
+            mark[c0] = id2;
+            q[qt++] = c0;
+            let rn = 0, rsx = 0, rsy = 0, touching = false;
+            while (qh < qt) {
+                const c = q[qh++], i = c % W, j = (c - i) / W;
+                rn++;
+                rsx += i;
+                rsy += j;
+                if (!touching) touching = this._touchesClaim(c);
+                if (i > 0 && st[c - 1] === GC_NONE && mark[c - 1] !== id2) { mark[c - 1] = id2; q[qt++] = c - 1; }
+                if (i < W - 1 && st[c + 1] === GC_NONE && mark[c + 1] !== id2) { mark[c + 1] = id2; q[qt++] = c + 1; }
+                if (j > 0 && st[c - W] === GC_NONE && mark[c - W] !== id2) { mark[c - W] = id2; q[qt++] = c - W; }
+                if (j < H - 1 && st[c + W] === GC_NONE && mark[c + W] !== id2) { mark[c + W] = id2; q[qt++] = c + W; }
+            }
+            if (!touching) continue;
+            // Mass-capture guard: a region bigger than GUARD_FRAC of the open
+            // (un-owned) ground can only be "the rest of the map" -- the
+            // complement of a closure -- which is what happens when every
+            // living enemy is trapped inside one small pocket (the flood then
+            // reads everything else as cut off). A single stroke can never
+            // enclose that much (the trail cap bounds it far below this), so
+            // skipping the complement cannot suppress a legitimate capture.
+            if (rn > (this.openTotal - this.owned) * GROUND_CONTROL_TUNING.GUARD_FRAC) continue;
+            for (let k = 0; k < qt; k++) {
+                const c = q[k];
+                st[c] = GC_OWNED;
+                this.owned++;
+                this.scent[c] = 0;   // captured paint dries over enemy scent: no stray red inside owned ground
+                this._mark(c);
+                list.push(c);
+            }
+            captured += rn;
+            sx += rsx;
+            sy += rsy;
+            // Dry wet paint beside a captured cell. 8-neighbourhood: the
+            // corner cells of a loop are only diagonal to its interior.
+            for (let k = 0; k < qt; k++) {
+                const c = q[k], i = c % W, j = (c - i) / W;
+                if (i > 0 && this._dry(c - 1)) { dried++; list.push(c - 1); }
+                if (i < W - 1 && this._dry(c + 1)) { dried++; list.push(c + 1); }
+                if (j > 0 && this._dry(c - W)) { dried++; list.push(c - W); }
+                if (j < H - 1 && this._dry(c + W)) { dried++; list.push(c + W); }
+                if (i > 0 && j > 0 && this._dry(c - 1 - W)) { dried++; list.push(c - 1 - W); }
+                if (i < W - 1 && j > 0 && this._dry(c + 1 - W)) { dried++; list.push(c + 1 - W); }
+                if (i > 0 && j < H - 1 && this._dry(c - 1 + W)) { dried++; list.push(c - 1 + W); }
+                if (i < W - 1 && j < H - 1 && this._dry(c + 1 + W)) { dried++; list.push(c + 1 + W); }
+            }
+            // Isthmus absorb: a 1-cell unowned channel with ground behind it
+            // and a stroke (or ground) ahead becomes territory, so overlapping
+            // strokes merge instead of leaving double-edged seams inside the
+            // captured area. One pass; 2-cell channels stay honest.
+            for (let k = 0; k < list.length; k++) {
+                const c = list[k], i = c % W, j = (c - i) / W;
+                if (i > 1 && st[c - 1] === GC_NONE && this._isClaim(c - 2)) this._absorb(c - 1);
+                if (i < W - 2 && st[c + 1] === GC_NONE && this._isClaim(c + 2)) this._absorb(c + 1);
+                if (j > 1 && st[c - W] === GC_NONE && this._isClaim(c - 2 * W)) this._absorb(c - W);
+                if (j < H - 2 && st[c + W] === GC_NONE && this._isClaim(c + 2 * W)) this._absorb(c + W);
+            }
+        }
+        if (captured > 0) {
+            this.rev++;
+            this.poolDirty = true;   // the owned set moved: the pool contour rebuilds on next draw
+            this.sealCount++;
+            this.lastSeal = {
+                cells: captured + dried,
+                x: (sx / captured + 0.5) * this.cell,
+                y: (sy / captured + 0.5) * this.cell,
+                pct: this.openTotal > 0 ? captured / this.openTotal : 0
+            };
+        }
+        // Contested tell (RENDER-ONLY -- never touches capture, spawn or
+        // payout): the enemy flood splits into components; a SMALL one is a
+        // pocket that enemies are standing in -- the stroke sealed but did not
+        // capture. Flag it so the player sees WHY their loop didn't take. The
+        // open map is one huge component and never flags.
+        {
+            const W = this.W, H = this.H, st = this.state, prev = this.preview, q = this.queue;
+            const old = this._previewPrev;
+            for (let k = 0; k < old.length; k++) {
+                if (prev[old[k]]) { prev[old[k]] = 0; this._mark(old[k]); }
+            }
+            old.length = 0;
+            const id2 = (this.pass += 2);
+            const cap = (this.openTotal - this.owned) * 0.25;
+            for (let c0 = 0; c0 < this.n; c0++) {
+                if (this.mark[c0] !== id || st[c0] !== GC_NONE) continue;
+                let qh = 0, qt = 0, area = 0;
+                this.mark[c0] = id2;
+                q[qt++] = c0;
+                while (qh < qt) {
+                    const c = q[qh++];
+                    area++;
+                    const i = c % W, j = (c - i) / W;
+                    if (i > 0 && st[c - 1] === GC_NONE && this.mark[c - 1] !== id2) { this.mark[c - 1] = id2; q[qt++] = c - 1; }
+                    if (i < W - 1 && st[c + 1] === GC_NONE && this.mark[c + 1] !== id2) { this.mark[c + 1] = id2; q[qt++] = c + 1; }
+                    if (j > 0 && st[c - W] === GC_NONE && this.mark[c - W] !== id2) { this.mark[c - W] = id2; q[qt++] = c - W; }
+                    if (j < H - 1 && st[c + W] === GC_NONE && this.mark[c + W] !== id2) { this.mark[c + W] = id2; q[qt++] = c + W; }
+                }
+                if (area === 0 || area > cap) continue;
+                for (let k = 0; k < qt; k++) {
+                    const c = q[k];
+                    if (prev[c] !== 2) { prev[c] = 2; this._mark(c); old.push(c); }
+                }
+            }
+        }
+    }
+    _pushSeed(q, qt, c, id) {
+        // Enemy reach crosses VOID (a deck is walkable by its stairs), so a
+        // hostile standing on a deck still seeds the ground around it. VOID
+        // cells are never captured -- regions are NONE cells only.
+        if (this.mark[c] !== id && this.state[c] !== GC_WET1 && this.state[c] !== GC_WET2 && this.state[c] !== GC_OWNED) {
+            this.mark[c] = id;
+            q[qt++] = c;
+        }
+        return qt;
+    }
+    _touchesClaim(c) {
+        const W = this.W, H = this.H, st = this.state, i = c % W, j = (c - i) / W;
+        if (i > 0 && st[c - 1] >= GC_WET1 && st[c - 1] <= GC_OWNED) return true;
+        if (i < W - 1 && st[c + 1] >= GC_WET1 && st[c + 1] <= GC_OWNED) return true;
+        if (j > 0 && st[c - W] >= GC_WET1 && st[c - W] <= GC_OWNED) return true;
+        if (j < H - 1 && st[c + W] >= GC_WET1 && st[c + W] <= GC_OWNED) return true;
+        return false;
+    }
+    _isClaim(c) {
+        const s = this.state[c];
+        return s === GC_OWNED || s === GC_WET1 || s === GC_WET2;
+    }
+    _absorb(c) {
+        this.state[c] = GC_OWNED;
+        this.owned++;
+        this.scent[c] = 0;   // see the seal fill: captured ground carries no enemy trail
+        this._mark(c);
+    }
+    _dry(c) {
+        const s = this.state[c];
+        if (s !== GC_WET1 && s !== GC_WET2) return 0;
+        this.state[c] = GC_OWNED;
+        this.owned++;
+        this.scent[c] = 0;
+        this._mark(c);
+        return 1;
+    }
+
+    // ---- between-wave reclaim ---------------------------------------------
+    // Reclaim spreads from every NONE cell into neighbouring OWNED cells, up
+    // to RECLAIM_LAYERS deep, and stops early at RECLAIM_MAX_FRAC. The map
+    // edge protects (nothing beyond it), so edge-attached territory keeps its
+    // edge side. All wet paint evaporates first. Returns cells taken.
+    reclaim() {
+        this._trailClear(0);
+        this._trailClear(1);
+        this.prevCell[0] = -1;
+        this.prevCell[1] = -1;
+        const startOwned = this.owned;
+        if (!startOwned) return 0;
+        const T = GROUND_CONTROL_TUNING;
+        const W = this.W, H = this.H, st = this.state, mark = this.mark, q = this.queue, dep = this.depth;
+        // Step the stamp by 2 like seal() does: seal() leaves two stamp values
+        // in `mark` (flood + region grouping) and a shared value would make
+        // freshly captured cells look "already visited" here.
+        const id = (this.pass += 2);
+        const maxL = Math.max(0, T.RECLAIM_LAYERS | 0);
+        const maxTake = Math.max(1, Math.ceil(startOwned * Math.max(0, Math.min(1, T.RECLAIM_MAX_FRAC))));
+        let qh = 0, qt = 0, taken = 0;
+        if (maxL > 0) {
+            for (let c = 0; c < this.n; c++) {
+                if (st[c] !== GC_OWNED) continue;
+                const i = c % W, j = (c - i) / W;
+                if ((i > 0 && st[c - 1] === GC_NONE) || (i < W - 1 && st[c + 1] === GC_NONE) ||
+                    (j > 0 && st[c - W] === GC_NONE) || (j < H - 1 && st[c + W] === GC_NONE)) {
+                    mark[c] = id;
+                    dep[c] = 1;
+                    q[qt++] = c;
+                }
+            }
+            while (qh < qt) {
+                const c = q[qh++], i = c % W, j = (c - i) / W;
+                this._release(c);
+                taken++;
+                if (taken >= maxTake) break;
+                const d = dep[c] + 1;
+                if (d > maxL) continue;
+                if (i > 0 && st[c - 1] === GC_OWNED && mark[c - 1] !== id) { mark[c - 1] = id; dep[c - 1] = d; q[qt++] = c - 1; }
+                if (i < W - 1 && st[c + 1] === GC_OWNED && mark[c + 1] !== id) { mark[c + 1] = id; dep[c + 1] = d; q[qt++] = c + 1; }
+                if (j > 0 && st[c - W] === GC_OWNED && mark[c - W] !== id) { mark[c - W] = id; dep[c - W] = d; q[qt++] = c - W; }
+                if (j < H - 1 && st[c + W] === GC_OWNED && mark[c + W] !== id) { mark[c + W] = id; dep[c + W] = d; q[qt++] = c + W; }
+            }
+        }
+        if (taken) {
+            this.rev++;
+            this.poolDirty = true;   // the owned set moved: the pool contour rebuilds on next draw
+            this.lastReclaim = { cells: taken, pct: this.openTotal > 0 ? taken / this.openTotal : 0 };
+        }
+        return taken;
+    }
+    _release(c) {
+        this.state[c] = GC_NONE;
+        this.owned--;
+        this.scent[c] = 255;
+        this.scentAlive = true;
+        this._mark(c);
+    }
+
+    // ---- bake (shared by both render twins) --------------------------------
+    // One small canvas, BAKE_PX per cell, redrawn only for changed cells.
+    // Callers upload / draw it only when flushBake() returns true.
+    // Shared by both render twins: creates the bake canvas on first use and
+    // bakes every cell once.
+    // Style-aware sizing: LIQUID_STYLE bakes at BAKE_PX with smooth gradients
+    // (linear filtering), the flat legacy style at BAKE_PX_LEGACY (nearest).
+    // A texture-size cap halves the resolution until it fits (16->8->4).
+    // The dev A/B toggle calls this then markAll()+flushBake() to rebake.
+    applyBakeStyle() {
+        const T = GROUND_CONTROL_TUNING;
+        let px = Math.max(4, (T.LIQUID_STYLE ? T.BAKE_PX : T.BAKE_PX_LEGACY) | 0);
+        while (px > 4 && (this.W * px > 4096 || this.H * px > 4096)) px >>= 1;
+        this.bakePx = Math.max(4, px);
+        // The pool contour canvas gets its own ladder (higher cap: it is one
+        // texture, rebuilt only on owned-set changes, not every dirty cell).
+        let q = Math.max(4, T.POOL_PX | 0);
+        while (q > 4 && (this.W * q > 4096 || this.H * q > 4096)) q >>= 1;
+        this.poolPx = Math.max(4, q);
+    }
+    ensureBake() {
+        if (!this.bake) { this.applyBakeStyle(); this.markAll(); this.flushBake(); }
+        return this.bake;
+    }
+    flushBake() {
+        if (!this.bake) {
+            this.applyBakeStyle();
+            this.bake = document.createElement('canvas');
+            this.bctx = this.bake.getContext('2d');
+            this.bake.width = Math.max(1, this.W * this.bakePx);
+            this.bake.height = Math.max(1, this.H * this.bakePx);
+            this.markAll();
+        } else if (this.bake.width !== Math.max(1, this.W * this.bakePx) ||
+                   this.bake.height !== Math.max(1, this.H * this.bakePx)) {
+            // A style/resolution switch moved bakePx (the dev A/B toggle):
+            // resizing a canvas clears it, so every cell rebakes.
+            this.bake.width = Math.max(1, this.W * this.bakePx);
+            this.bake.height = Math.max(1, this.H * this.bakePx);
+            this.markAll();
+        }
+        if (this.dirtyN === 0) return false;
+        const g = this.bctx;
+        for (let k = 0; k < this.dirtyN; k++) {
+            const c = this.dirtyList[k];
+            this.dirtyFlag[c] = 0;
+            this._drawCell(g, c);
+        }
+        this.dirtyN = 0;
+        return true;
+    }
+    markAll() {
+        this.dirtyN = 0;
+        for (let c = 0; c < this.n; c++) { this.dirtyFlag[c] = 1; this.dirtyList[c] = c; }
+        this.dirtyN = this.n;
+    }
+
+    // ---- owned pool: one smooth contour for the whole owned region --------
+    // The per-cell bake can only ever draw squares; the owned region instead
+    // gets ONE contour canvas: boundary cell-sides stitched into closed
+    // loops, Chaikin-smoothed so corners become liquid fillets and straight
+    // edges stay straight, filled even-odd (pockets/voids fall out as holes),
+    // sheen clipped inside, crisp bead + tight glow stroked along the edge.
+    // Rebuilt only when the owned set changes (seal / reclaim / breach /
+    // style toggle) -- never per frame. Returns the canvas, or null when the
+    // liquid style is off; the return doubles as "did it rebuild?" for the
+    // Pixi twin's texture bookkeeping.
+    ensurePool() {
+        const T = GROUND_CONTROL_TUNING;
+        if (!T.LIQUID_STYLE) return null;
+        this.applyBakeStyle();
+        const w = Math.max(1, this.W * this.poolPx), h = Math.max(1, this.H * this.poolPx);
+        if (!this.poolCv) {
+            this.poolCv = document.createElement('canvas');
+            this.poolCtx = this.poolCv.getContext('2d');
+            this.poolDirty = true;
+        }
+        if (this.poolCv.width !== w || this.poolCv.height !== h) {
+            this.poolCv.width = w;
+            this.poolCv.height = h;
+            this.poolDirty = true;
+        }
+        if (!this.poolDirty) return this.poolCv;
+        this._rebuildPool();
+        this.poolDirty = false;
+        return this.poolCv;
+    }
+    // Boundary loops of the owned region in pool-pixel coords. Cell-sides
+    // facing non-owned ground (or the map edge) are boundary segments; every
+    // grid vertex has even degree, so an unused-segment walk closes each
+    // loop (saddles pick either pairing -- Chaikin forgives it).
+    _poolLoops() {
+        const W = this.W, H = this.H, st = this.state, px = this.poolPx;
+        const VW = W + 1;
+        const segs = [];
+        const adj = new Array(VW * (H + 1));
+        const addSeg = (a, b) => {
+            const si = segs.length >> 1;
+            segs.push(a, b);
+            (adj[a] || (adj[a] = [])).push(si);
+            (adj[b] || (adj[b] = [])).push(si);
+        };
+        for (let c = 0; c < this.n; c++) {
+            if (st[c] !== GC_OWNED) continue;
+            const i = c % W, j = (c - i) / W;
+            if (j === 0 || st[c - W] !== GC_OWNED) addSeg(j * VW + i, j * VW + i + 1);
+            if (j === H - 1 || st[c + W] !== GC_OWNED) addSeg((j + 1) * VW + i, (j + 1) * VW + i + 1);
+            if (i === 0 || st[c - 1] !== GC_OWNED) addSeg(j * VW + i, (j + 1) * VW + i);
+            if (i === W - 1 || st[c + 1] !== GC_OWNED) addSeg(j * VW + i + 1, (j + 1) * VW + i + 1);
+        }
+        const used = new Uint8Array(segs.length >> 1);
+        const loops = [];
+        for (let s0 = 0; s0 < used.length; s0++) {
+            if (used[s0]) continue;
+            used[s0] = 1;
+            const vA = segs[s0 * 2], vB = segs[s0 * 2 + 1];
+            const vs = [vA];
+            let cur = vB;
+            for (;;) {
+                const list = adj[cur];
+                let nxt = -1;
+                for (let k = 0; k < list.length; k++) if (!used[list[k]]) { nxt = list[k]; break; }
+                if (nxt === -1) break;
+                used[nxt] = 1;
+                const o = segs[nxt * 2] === cur ? segs[nxt * 2 + 1] : segs[nxt * 2];
+                vs.push(cur);
+                if (o === vA) break;
+                cur = o;
+            }
+            if (vs.length >= 3) {
+                const pts = new Array(vs.length);
+                for (let k = 0; k < vs.length; k++) {
+                    const v = vs[k];
+                    pts[k] = [(v % VW) * px, ((v / VW) | 0) * px];
+                }
+                loops.push(this._chaikin(pts, 2));
+            }
+        }
+        return loops;
+    }
+    // Closed-polygon Chaikin corner cutting: straight runs are affine-
+    // invariant (stay straight), corners round into fillets.
+    _chaikin(pts, iters) {
+        let p = pts;
+        for (let it = 0; it < iters; it++) {
+            const q = new Array(p.length * 2);
+            for (let k = 0; k < p.length; k++) {
+                const a = p[k], b = p[(k + 1) % p.length];
+                q[2 * k] = [a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25];
+                q[2 * k + 1] = [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75];
+            }
+            p = q;
+        }
+        return p;
+    }
+    // Liquid-style wet cell, bubbly pass (operator: squares were preferred
+    // over the smooth stroke, but "not straight hard edges"; then "lighter
+    // than the area, not whiter but more transparent"): each cell is a
+    // rounded bubble -- neighbours pinch at edge midpoints so a trail reads
+    // as a chain of beads -- kept translucent (the floor shows through) with
+    // a green-tinted sheen instead of white pigment, a light tension rim and
+    // faint speculars, jittered per cell by a hash so the trail never looks
+    // stamped.
+    _liqWetCell(g, T, x, y, px, c) {
+        const r = px * 0.30;
+        g.beginPath();
+        g.roundRect(x, y, px, px, r);
+        g.fillStyle = T.LIQ_WET_BASE;
+        g.fill();
+        const rg = g.createRadialGradient(x + px * 0.36, y + px * 0.34, px * 0.05, x + px * 0.5, y + px * 0.5, px * 0.62);
+        rg.addColorStop(0, 'rgba(190, 255, 170, 0.12)');
+        rg.addColorStop(0.6, 'rgba(150, 255, 120, 0.03)');
+        rg.addColorStop(1, 'rgba(0, 48, 0, 0.10)');
+        g.fillStyle = rg;
+        g.fill();
+        g.strokeStyle = 'rgba(0, 60, 10, 0.22)';
+        g.lineWidth = Math.max(1, px * 0.07);
+        g.stroke();
+        const hsh = (c * 2654435761) >>> 0;
+        const jx = ((hsh & 7) - 3) * 0.008 * px, jy = (((hsh >> 3) & 7) - 3) * 0.008 * px;
+        g.fillStyle = 'rgba(214, 255, 196, 0.22)';
+        g.beginPath();
+        g.arc(x + px * 0.34 + jx, y + px * 0.30 + jy, px * 0.06, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = 'rgba(214, 255, 196, 0.14)';
+        g.beginPath();
+        g.arc(x + px * 0.62 - jy, y + px * 0.55 + jx, px * 0.04, 0, Math.PI * 2);
+        g.fill();
+    }
+    _rebuildPool() {
+        const T = GROUND_CONTROL_TUNING, st = this.state, W = this.W;
+        const px = this.poolPx, g = this.poolCtx;
+        const w = this.poolCv.width, h = this.poolCv.height;
+        g.clearRect(0, 0, w, h);
+        const loops = this._poolLoops();
+        if (!loops.length) return;
+        const trace = (lp) => {
+            g.beginPath();
+            for (let k = 0; k < lp.length; k++) { if (k) g.lineTo(lp[k][0], lp[k][1]); else g.moveTo(lp[k][0], lp[k][1]); }
+            g.closePath();
+        };
+        // Body: even-odd fill so un-owned pockets inside the region are holes.
+        for (const lp of loops) trace(lp);
+        g.fillStyle = T.COLOR_OWNED;
+        g.fill('evenodd');
+        // Sheen: one pool-wide diagonal bump plus a subtle per-cell bump for
+        // the "tiles under liquid" read, both clipped to the body.
+        g.save();
+        g.clip('evenodd');
+        const bump = (x, y) => {
+            const bg = g.createLinearGradient(x, y, x + px, y + px);
+            bg.addColorStop(0, T.LIQ_BUMP_HI);
+            bg.addColorStop(0.55, 'rgba(107, 139, 100, 0)');
+            bg.addColorStop(1, T.LIQ_BUMP_LO);
+            g.fillStyle = bg;
+            g.fillRect(x, y, px, px);
+        };
+        const sg = g.createLinearGradient(0, 0, w, h);
+        sg.addColorStop(0, T.LIQ_BUMP_HI);
+        sg.addColorStop(0.55, 'rgba(107, 139, 100, 0)');
+        sg.addColorStop(1, T.LIQ_BUMP_LO);
+        g.fillStyle = sg;
+        g.fillRect(0, 0, w, h);
+        for (let c = 0; c < this.n; c++) {
+            if (st[c] !== GC_OWNED) continue;
+            const i = c % W, j = (c - i) / W;
+            bump(i * px, j * px);
+        }
+        g.restore();
+        // Rim: soft glow halo hugging the contour (half in, half out) + a
+        // crisp bright bead on top -- the surface-tension line.
+        g.lineJoin = 'round';
+        for (const lp of loops) {
+            trace(lp);
+            g.strokeStyle = T.LIQ_GLOW;
+            g.lineWidth = px * 0.30;
+            g.stroke();
+            g.strokeStyle = T.LIQ_RIM;
+            g.lineWidth = Math.max(2, px * 0.10);
+            g.stroke();
+        }
+    }
+    _scentStyles() {
+        this.scentStyles = [];
+        this.scentFills = [];
+        for (let k = 0; k <= 8; k++) {
+            this.scentStyles.push('rgba(' + GROUND_CONTROL_TUNING.COLOR_SCENT + ',' + (0.75 * k / 8).toFixed(3) + ')');
+            // Faint tinted bubble body under the outline: same bead language
+            // as the wet trail, but the outline stays the primary read (red
+            // is a trail, never a solid fill).
+            this.scentFills.push('rgba(' + GROUND_CONTROL_TUNING.COLOR_SCENT + ',' + (0.10 * k / 8).toFixed(3) + ')');
+        }
+    }
+    _drawCell(g, c) {
+        const T = GROUND_CONTROL_TUNING, st = this.state, W = this.W, H = this.H;
+        const px = this.bakePx, i = c % W, j = (c - i) / W, x = i * px, y = j * px, s = st[c];
+        const liq = !!T.LIQUID_STYLE;
+        g.clearRect(x, y, px, px);
+        if (s === GC_VOID) return;
+        if (s === GC_OWNED) {
+            if (liq) {
+                // The owned look lives in the pool layer (ensurePool): one
+                // smooth contour for the whole region, not per-cell squares.
+                // Nothing to bake here; scent/contested below still overlay.
+            } else {
+                // Lit floor tile: solid fill + a dark seam on the top/left so
+                // each cell reads as a tile under the floor grid lines.
+                g.fillStyle = T.COLOR_OWNED;
+                g.fillRect(x, y, px, px);
+                g.fillStyle = T.COLOR_SEAM;
+                g.fillRect(x, y, px, 1);
+                g.fillRect(x, y, 1, px);
+                // Frontier: a bright edge only on sides facing un-owned open
+                // ground. The map edge and decks get none.
+                g.fillStyle = T.COLOR_EDGE;
+                if (i > 0 && st[c - 1] === GC_NONE) g.fillRect(x, y, 1, px);
+                if (i < W - 1 && st[c + 1] === GC_NONE) g.fillRect(x + px - 1, y, 1, px);
+                if (j > 0 && st[c - W] === GC_NONE) g.fillRect(x, y, px, 1);
+                if (j < H - 1 && st[c + W] === GC_NONE) g.fillRect(x, y + px - 1, px, 1);
+            }
+        } else if (s === GC_WET1 || s === GC_WET2) {
+            if (liq) {
+                this._liqWetCell(g, T, x, y, px, c);
+            } else {
+                g.fillStyle = T.COLOR_WET;
+                g.fillRect(x, y, px, px);
+                g.strokeStyle = T.COLOR_WET_EDGE;
+                g.lineWidth = 1;
+                g.strokeRect(x + 0.5, y + 0.5, px - 1, px - 1);
+            }
+        }
+        const sc = this.scent[c];
+        if (sc > 0 && !(liq && s === GC_OWNED)) {
+            const k = (sc * 8 / 255) | 0;
+            if (liq) {
+                // One design language: the enemy trail is the same bead as
+                // the wet one, in red -- faint tinted bubble body + rounded
+                // hollow outline. Red is a trail, never a solid fill: red and
+                // green never rely on colour alone.
+                const ins = px * 0.14;
+                g.beginPath();
+                g.roundRect(x + ins, y + ins, px - ins * 2, px - ins * 2, px * 0.26);
+                g.fillStyle = this.scentFills[k];
+                g.fill();
+                g.strokeStyle = this.scentStyles[k];
+                g.lineWidth = Math.max(1, px * 0.10);
+                g.stroke();
+            } else {
+                g.strokeStyle = this.scentStyles[k];
+                g.lineWidth = 1;
+                g.strokeRect(x + 1.5, y + 1.5, px - 3, px - 3);
+            }
+        }
+        // Contested tell: a red wash over a sealed pocket with enemies
+        // inside -- the stroke sealed but did not capture. Render-only.
+        // Liquid style keeps the bead language: rounded bubbles, not boxes.
+        const pv = this.preview[c];
+        if (pv === 2) {
+            if (liq) {
+                const ins = px * 0.06;
+                g.beginPath();
+                g.roundRect(x + ins, y + ins, px - ins * 2, px - ins * 2, px * 0.30);
+                g.fillStyle = T.COLOR_CONTESTED;
+                g.fill();
+                g.strokeStyle = T.COLOR_CONTESTED_EDGE;
+                g.lineWidth = Math.max(1, px * 0.10);
+                g.stroke();
+            } else {
+                g.fillStyle = T.COLOR_CONTESTED;
+                g.fillRect(x + 1, y + 1, px - 2, px - 2);
+                g.strokeStyle = T.COLOR_CONTESTED_EDGE;
+                g.lineWidth = 1;
+                g.strokeRect(x + 0.5, y + 0.5, px - 1, px - 1);
+            }
+        }
+    }
+}
+
 class Game {
     constructor() {
         if (!Game._vignetteCache) {
@@ -44204,6 +45263,7 @@ class Game {
         this.pixiLayer_fx = true; // L8c: particles/smoke/embers/mines
         this.pixiLayer_walls = true; // L9a: versioned static wall twin
         this.pixiLayer_floor = true; // L9b: floor/grid/haze/void/vignette twin
+        this.pixiLayer_ground = true; // Ground Control: territory tiles inside the floor twin
         this.pixiLayer_marks = true; // L9b-3: casing rects + MARK_TILES decal blits
         this.pixiLayer_overlays = true; // L11: screen HUD above twins (L12 always-on)
         this.pixiLayer_objective = true; // Phase 6: objectives/hostages/barriers/markers
@@ -45695,6 +46755,8 @@ class Game {
                 for (let i = offset; i < nodes.length; i += stride) {
                     const n = nodes[i];
                     if (n.blocked) continue;
+                    // GROUND CONTROL: never relocate onto owned ground.
+                    if (!this._gcSpawnOk(n.x, n.y)) continue;
                     const dx = n.x - e.x, dy = n.y - e.y;
                     const dSq = dx * dx + dy * dy;
                     if (dSq > rMaxSq || dSq < rMinSq || dSq >= bestDSq) continue;
@@ -46188,6 +47250,77 @@ class Game {
         } catch (e) {}
         return best || this._pickSquadAnchor();
     }
+    // ==== GROUND CONTROL ====================================================
+    // Per-frame driver: players paint, living hostiles erase wet paint / leave
+    // a scent / seed the seal flood, then the seal pass runs only when
+    // something changed and an enemy is alive. Called after the enemy dead
+    // sweep so dead bodies are never seeds. Inert while the feature is off.
+    _groundControlTick(dt) {
+        const gc = this.groundControl;
+        if (!gc || !gc.enabled) return;
+        gc.startTick(dt, [this.player, this.isTwoPlayer ? this.player2 : null]);
+        this._gcHostiles(this.enemies, false);
+        if (this.logiGuys) this._gcHostiles(this.logiGuys, false);
+        if (this.scavDogs) this._gcHostiles(this.scavDogs, false);
+        if (this.bossDrones) this._gcHostiles(this.bossDrones, false);
+        // Enemy structures seed too: the ground a live nest stands on is
+        // enemy ground for the seal rule.
+        if (this.hubSite && !this._hubDead) gc.hostile(this.hubSite, true);
+        if (this.hubVault && !this.hubVault.dead) gc.hostile(this.hubVault, true);
+        if (this.hostileTurrets) this._gcHostiles(this.hostileTurrets, true);
+        if (this.hostileCams) this._gcHostiles(this.hostileCams, true);
+        gc.endTick();
+        if (gc.lastSeal && gc.sealCount !== this._gcSealSeen) {
+            this._gcSealSeen = gc.sealCount;
+            const s = gc.lastSeal;
+            const pct = Math.round(s.pct * 100);
+            this.floatingTexts.push(this.spawnFloatingText(
+                s.x, s.y, 'AREA SECURED +' + pct + '%', '#39ff14', 2.2, 0, -30, 200, true));
+            // Capture ripple (both render twins read these): a fill flash +
+            // three staggered expanding rings over ~RIPPLE_S of game time,
+            // sized by the area taken.
+            this._gcRing = { x: s.x, y: s.y, t0: this.gameTime, r: Math.min(420, 50 + Math.sqrt(s.cells) * 34) };
+            try {
+                if (audio) { if (pct >= 10) audio.playTadah(); else audio.playPickup('money'); }
+            } catch (e) {}
+        }
+    }
+    _gcHostiles(list, isStruct) {
+        const gc = this.groundControl;
+        for (let i = 0; i < list.length; i++) {
+            const e = list[i];
+            if (!e || e.dead) continue;
+            // Oracle converts (possessed hosts / bound allies) fight for the
+            // player: they neither erase paint nor count as enemies.
+            if (!isStruct && (e.possessedBy || e.boundTo)) continue;
+            gc.hostile(e, isStruct);
+        }
+    }
+    // The one spawn predicate every spawn site consults.
+    _gcSpawnOk(x, y) {
+        const gc = this.groundControl;
+        return !(gc && gc.enabled) || gc.spawnAllowed(x, y);
+    }
+    // Tier-3 consequence: an enemy that must land inside the player's
+    // territory burns its way in. Floating text always; the banner + boom
+    // once per wave.
+    _gcBreach(x, y) {
+        const gc = this.groundControl;
+        if (!(gc && gc.enabled)) return 0;
+        const burned = gc.breachAt(x, y);
+        if (burned > 0) {
+            this.floatingTexts.push(this.spawnFloatingText(
+                x, y - 30, 'BREACH \u2014 GROUND LOST', '#ff2a5f', 2.4, 0, -40, 200, true));
+            if (gc.breachWave !== this.wave) {
+                gc.breachWave = this.wave;
+                this.announce('BREACH \u2014 ENEMY FORCES CUT INTO YOUR TERRITORY', '#ff2a5f', 3.4,
+                    'NO FREE SPAWN GROUND LEFT \u2014 THEY BURN THEIR WAY IN');
+            }
+            try { if (audio && audio.playExplosion) audio.playExplosion(0.5, x, y); } catch (e) {}
+        }
+        return burned;
+    }
+
     _pickSquadAnchor(R) {
         const _R = R || Math.random; // ENEMY BASE ARC slice 4a: founders pass baseRng (seeded); all other callers pass nothing (unchanged stream). Extraction branch below still uses MathUtils.rand -- founders never take it (rollLogi gates extraction off).
         const SPAWN_WALL_CHECK_R = 18;
@@ -46291,6 +47424,40 @@ class Game {
                     if (MathUtils.circleIntersectAABB(ex, ey, SPAWN_WALL_CHECK_R, wall).hit) { valid = false; break; }
                 }
             }
+            // GROUND CONTROL tier 1: owned ground is not a spawn point.
+            if (valid) valid = this._gcSpawnOk(ex, ey);
+        }
+        // GROUND CONTROL tiers 2-3 (never-starve): when every attempt landed
+        // on owned ground, relocate to a random free spawn-band cell; when
+        // the band is fully owned, breach at the band cell farthest from the
+        // players and burn the territory there. Same RNG the caller passed
+        // (seeded for founders), so the draw discipline is unchanged.
+        let gcBreach = false;
+        {
+            const gc = this.groundControl;
+            if (gc && gc.enabled && !gc.spawnAllowed(ex, ey)) {
+                const pls = [this.player, this.isTwoPlayer ? this.player2 : null];
+                let placed = false, lastC = -1;
+                for (let t = 0; t < 8 && !placed; t++) {
+                    const c = gc.pickFreeBandCell(_R, pls);
+                    if (c < 0) break;
+                    lastC = c;
+                    const px = gc.cellX(c), py = gc.cellY(c);
+                    let clear = true;
+                    for (const wall of this.map.getWallsNear(px, py)) {
+                        if (MathUtils.circleIntersectAABB(px, py, SPAWN_WALL_CHECK_R, wall).hit) { clear = false; break; }
+                    }
+                    if (clear) { ex = px; ey = py; placed = true; }
+                }
+                if (!placed) {
+                    if (lastC >= 0) {
+                        ex = gc.cellX(lastC); ey = gc.cellY(lastC); // never-starve: last free pick, wall or not
+                    } else {
+                        const b = gc.pickBreachCell(pls);
+                        if (b >= 0) { ex = gc.cellX(b); ey = gc.cellY(b); gcBreach = true; }
+                    }
+                }
+            }
         }
         // Compass bearing relative to map center, for the contact ping.
         let dx = ex - this.mapW / 2, dy = ey - this.mapH / 2;
@@ -46298,7 +47465,7 @@ class Game {
         if (Math.abs(dy) > this.mapH * 0.18) ns = dy < 0 ? 'NORTH' : 'SOUTH';
         if (Math.abs(dx) > this.mapW * 0.18) ew = dx < 0 ? 'WEST' : 'EAST';
         let bearing = (ns && ew) ? ns + '-' + ew : (ns || ew || 'CENTER');
-        return { x: ex, y: ey, bearing };
+        return { x: ex, y: ey, bearing, breach: gcBreach };
     }
 
     // BUG-003: single choke for the elite body scale (2.2× hp + maxHp sync,
@@ -46337,8 +47504,14 @@ class Game {
                     if (MathUtils.circleIntersectAABB(jx, jy, SPAWN_WALL_CHECK_R, wall).hit) { ok = false; break; }
                 }
             }
+            // GROUND CONTROL: a jittered point on owned ground falls back to
+            // the anchor (already resolved by _pickSquadAnchor).
+            if (ok) ok = this._gcSpawnOk(jx, jy);
             if (ok) { ex = jx; ey = jy; break; }
         }
+        // GROUND CONTROL: a breach anchor burns its hole once, before the
+        // first member of the squad lands.
+        if (anchor.breach) { anchor.breach = false; this._gcBreach(anchor.x, anchor.y); }
 
         let chosenType = EnemyTypes[typeKey] || EnemyTypes.grunt;
         if (this.activeMutator === 'swarm') chosenType = EnemyTypes.swarmer;
@@ -63539,12 +64712,17 @@ class Game {
         const kits = this.operatorMode
             ? { p1: 'standard', p2: 'standard' }
             : { p1: kitValid(this.saveData.kitP1 || 'standard'), p2: kitValid(this.saveData.kitP2 || 'standard') };
+        const modeId = this.gameMode || (this.isTestingMode ? 'sandbox'
+            : this.operatorMode ? 'operator'
+            : this.nowMode ? 'now'
+            : this.extractionMode ? 'extraction' : 'normal');
+        // GROUND CONTROL: on for Normal + HORDE, and sandbox by default (the
+        // build/test mode; sandbox runs are Intel-ineligible anyway). The dev
+        // toggle can flip it live; every other mode is off.
+        const gcOn = modeId === 'normal' || modeId === 'now' || modeId === 'sandbox';
         return {
             id: 'run_' + Date.now(),
-            modeId: this.gameMode || (this.isTestingMode ? 'sandbox'
-                     : this.operatorMode ? 'operator'
-                     : this.nowMode ? 'now'
-                     : this.extractionMode ? 'extraction' : 'normal'),
+            modeId: modeId,
             mapId: this.selectedMapId,
             // CHALLENGE LINKS: resolve-at-snapshot, like everything else
             // here. A pending seed (from a shared link or a redeploy
@@ -63622,7 +64800,10 @@ class Game {
             // on the SLIDER, not the resolved startingCash above -- ACTION
             // NOW's fixed $10,000 budget is a mode design, not a player
             // opt-in, so NOW runs stay intel-eligible).
-            intelEligible: !this.isTestingMode && !this.peacefulMode && !(this.startingCash > 0)
+            intelEligible: !this.isTestingMode && !this.peacefulMode && !(this.startingCash > 0),
+            // GROUND CONTROL: resolve-at-snapshot profile flag (Normal, HORDE,
+            // sandbox). Downstream reads this, never a live menu flag.
+            groundControl: gcOn
         };
     }
 
@@ -64315,6 +65496,18 @@ class Game {
         }
         this._pendingCustomMap = null;
 
+        // GROUND CONTROL: the territory grid is run-scoped and rebuilt here,
+        // once the map (and any custom-map walls) exist. The profile flag is
+        // read from the run config snapshot; the dev toggle may flip it live.
+        this.groundControl = new GroundControl(this.map);
+        this.groundControl.enabled = !!(this.runConfig && this.runConfig.groundControl);
+        this._gcHudOn = null;
+        this._gcSealSeen = 0;
+        this._gcIntelTotal = 0;
+        this._gcPeakPct = 0;
+        this._gcLabel();
+        this._gcStyleLabel();
+
         if (this.bullets) {
             for (let b of this.bullets) this.inactiveBullets.push(b);
         }
@@ -64754,6 +65947,17 @@ class Game {
         this.isPaused = false;
         
         if (!isFirst) {
+            // GROUND CONTROL: make the between-wave reclaim legible -- it
+            // happens behind the shop blur, so say it out loud at wave start.
+            {
+                const _gcr = this.groundControl && this.groundControl.lastReclaim;
+                if (_gcr && _gcr.cells > 0) {
+                    this.announce('THE ENEMY RECLAIMS GROUND', '#ff2a5f', 3.4,
+                        'TERRITORY SHRANK WHILE YOU REARMED — HOLDING ' +
+                        Math.round(this.groundControl.ownedFraction() * 100) + '%');
+                    try { if (audio && audio.playRicochet) audio.playRicochet(); } catch (e) {}
+                }
+            }
             // SENTINEL MINE PROTOCOL: placed mines with a reload rating top
             // their drone bays back up between waves (capped at capacity).
             if (this.mines) {
@@ -65100,6 +66304,8 @@ class Game {
         let spawned = 0;
         for (let n = 0; n < count; n++) {
             const anchor = this._pickSquadAnchor(); // enemy-edge spawn placement: player keepout + wall validation built in
+            // GROUND CONTROL: a breach anchor burns its hole before the dog lands.
+            if (anchor.breach) { anchor.breach = false; this._gcBreach(anchor.x, anchor.y); }
             let sd = (this.inactiveScavDogs && this.inactiveScavDogs.length > 0)
                 ? this.inactiveScavDogs.pop()
                 : new ScavengerDog(anchor.x, anchor.y);
@@ -65185,6 +66391,9 @@ class Game {
             let anchor;
             if (!this.hubSite) {
                 anchor = this._pickLogiSite(); // founder claims the address
+                // GROUND CONTROL: nest sites avoid owned ground via
+                // _pickSquadAnchor; a breach site burns its hole first.
+                if (anchor && anchor.breach) this._gcBreach(anchor.x, anchor.y);
                 if (anchor) this.hubSite = { x: anchor.x, y: anchor.y };
             } else {
                 // Reinforcement: spawn at the founded site (validated).
@@ -66718,6 +67927,17 @@ class Game {
         let sy = this.mapH / 2 + (Math.random() - 0.5) * this.mapH * 0.5;
         sx = MathUtils.clamp(sx, 100, this.mapW - 100);
         sy = MathUtils.clamp(sy, 100, this.mapH - 100);
+        // GROUND CONTROL: try to keep the boss off owned ground (up to 20
+        // re-rolls). If the centre is all the player's, it arrives anyway and
+        // burns its way in, like any other spawn that has nowhere free.
+        if (this.groundControl && this.groundControl.enabled) {
+            let tries = 0;
+            while (!this._gcSpawnOk(sx, sy) && tries++ < 20) {
+                sx = MathUtils.clamp(this.mapW / 2 + (Math.random() - 0.5) * this.mapW * 0.5, 100, this.mapW - 100);
+                sy = MathUtils.clamp(this.mapH / 2 + (Math.random() - 0.5) * this.mapH * 0.5, 100, this.mapH - 100);
+            }
+            this._gcBreach(sx, sy);   // no-op unless the landing cell is owned
+        }
 
         // Wave-based HP scaling mirrors the normal enemy curve (see the
         // scaleHP formula used for regular enemies) so bosses keep pace with
@@ -68615,6 +69835,54 @@ class Game {
         if (audio) audio.playPickup('money');
     }
 
+    // GROUND CONTROL dev toggle: flips the territory feature live. Turning it
+    // ON in a mode whose profile has it OFF is a dev action, so the run is
+    // flagged ineligible (like a dev spawn); turning it off never taints.
+    _gcLabel() {
+        const gc = this.groundControl;
+        const on = !!(gc && gc.enabled);
+        const b = document.getElementById('btn-dev-ground');
+        if (b) {
+            b.innerText = on ? 'ENABLED' : 'DISABLED';
+            b.style.color = on ? 'var(--green)' : 'var(--red)';
+            b.style.borderColor = on ? 'var(--green)' : 'var(--red)';
+        }
+    }
+    devToggleGroundControl() {
+        const gc = this.groundControl;
+        if (!gc) return;
+        const next = !gc.enabled;
+        if (next && !(this.runConfig && this.runConfig.groundControl)) this.taintRunEligibility('dev_ground_control');
+        gc.enabled = next;
+        if (!next) gc.reclaim();   // off = clear wet paint; owned ground is kept for a re-enable
+        this._gcLabel();
+        if (audio) audio.playPickup('money');
+    }
+    // GROUND CONTROL style A/B: flips LIQUID_STYLE (the pseudo-3d liquid tile
+    // bake vs the flat legacy cells) and rebakes at the new resolution.
+    // Render-only, never taints. The Pixi twin notices via its bake-dimension/
+    // style guards; the canvas twin re-reads bakePx every frame.
+    _gcStyleLabel() {
+        const on = !!GROUND_CONTROL_TUNING.LIQUID_STYLE;
+        const b = document.getElementById('btn-dev-gc-style');
+        if (b) {
+            b.innerText = on ? 'LIQUID' : 'FLAT';
+            b.style.color = on ? 'var(--green)' : 'rgba(224, 247, 250, 0.65)';
+            b.style.borderColor = on ? 'var(--green)' : 'rgba(128, 143, 156, 0.5)';
+        }
+    }
+    devToggleGcStyle() {
+        const T = GROUND_CONTROL_TUNING;
+        T.LIQUID_STYLE = !T.LIQUID_STYLE;
+        const gc = this.groundControl;
+        if (gc) {
+            gc.applyBakeStyle();
+            if (gc.bake) { gc.markAll(); gc.flushBake(); }
+        }
+        this._gcStyleLabel();
+        if (audio) audio.playPickup('money');
+    }
+
     // RESTED-DEBUG-START render-only rested debug toggle (never taints; easy delete with flag + draw blocks)
     devSetRestedDebug(on) {
         this.RESTED_DEBUG = !!on;
@@ -70265,6 +71533,9 @@ class Game {
         // events; flush here too so headless harness runs (no draw loop)
         // still see fresh _visibleEdges.
         if (this.map && this.map.flushLineageEdges) this.map.flushLineageEdges();
+        // GROUND CONTROL: paint / erase / seal for this frame (after the dead
+        // sweep, so dead bodies are never seeds; try-caught like its neighbours).
+        try { this._groundControlTick(dt); } catch (e) {}
 
         // JULY item 8: Final-Kill events (runner escape / martyr mortars /
         // bounty escalation). Runs right after the enemy cleanup so
@@ -71133,6 +72404,42 @@ class Game {
                     'WAVE CLEAR +' + awarded + ' INTEL (' + waveBase + '+' + waveDepth + '+' + waveElite + ')',
                     '#39ff14', 2.4, 0, -30, 200, true));
             }
+            // GROUND CONTROL: territory pays here, inside the same once-per-wave
+            // guard. The wave Intel is multiplied by (1 + share owned); a cash
+            // bonus scales the same way and splits like the operator payout.
+            // The share is read BEFORE the between-wave reclaim, then the
+            // reclaim runs: un-owned ground claws cells back while the shop
+            // is open. Ineligible runs bank nothing (addIntel decides).
+            if (this.groundControl && this.groundControl.enabled) {
+                const gc = this.groundControl, GT = GROUND_CONTROL_TUNING;
+                const pct = gc.ownedFraction();
+                const intelT = Math.round(intelGained * pct * GT.CLEAR_BONUS_MAX);
+                const awardedT = intelT > 0 ? this.runLedger.addIntel(intelT, 'territory') : 0;
+                const cashT = Math.round((GT.CASH_BASE + GT.CASH_PER_WAVE * (this.wave || 1)) * pct * GT.CLEAR_BONUS_MAX);
+                if (cashT > 0) {
+                    const p1 = this.player, p2 = this.isTwoPlayer ? this.player2 : null;
+                    if (p2) {
+                        const half = Math.round(cashT / 2);
+                        if (p1) p1.cash += half;
+                        p2.cash += cashT - half;
+                    } else if (p1) p1.cash += cashT;
+                }
+                const taken = gc.reclaim();
+                this.intelEarnedThisRun = this.runLedger.intelEarned; // legacy mirror, after the second grant
+                this._gcIntelTotal = (this._gcIntelTotal || 0) + awardedT;
+                this._gcPeakPct = Math.max(this._gcPeakPct || 0, pct);
+                this._lastWaveClear.territory = {
+                    pct: pct, intel: intelT, awardedIntel: awardedT, cash: cashT,
+                    reclaimedPct: gc.openTotal > 0 ? taken / gc.openTotal : 0,
+                    holdingPct: gc.ownedFraction()
+                };
+                if ((awardedT > 0 || cashT > 0) && this.player) {
+                    this.floatingTexts.push(this.spawnFloatingText(
+                        this.player.x, this.player.y - 82,
+                        'TERRITORY ' + Math.round(pct * 100) + '% +' + awardedT + ' INTEL +$' + cashT,
+                        '#39ff14', 2.6, 0, -30, 200, true));
+                }
+            }
         }
 
         if (this.player && this.player.activeDrone) {
@@ -71251,9 +72558,13 @@ class Game {
             // +elite = banked). Cleared on manual/dev shops that paid nothing.
             if (this._lastWaveClear && this._lastWaveClear.wave === this.wave && !this._manualShopActive && !this.isDevShopActive) {
                 const lc = this._lastWaveClear;
+                // GROUND CONTROL: the territory line rides the same breakdown.
+                const gtr = lc.territory;
+                const gLine = gtr ? ' \u2014 TERRITORY ' + Math.round(gtr.pct * 100) + '%: +' + gtr.awardedIntel + ' INTEL +$' + gtr.cash +
+                    ' \u00b7 ENEMY RECLAIMED ' + Math.round(gtr.reclaimedPct * 100) + '% \u00b7 HOLDING ' + Math.round(gtr.holdingPct * 100) + '%' : '';
                 setHtml('shop-intel-' + suffix, lc.awarded > 0
-                    ? 'WAVE ' + lc.wave + ' CLEAR +' + lc.awarded + ' INTEL (' + lc.base + '+' + lc.depth + '+' + lc.elite + ')'
-                    : 'WAVE ' + lc.wave + ' CLEAR +0 INTEL \u2014 LOCKED (no-intel run)');
+                    ? 'WAVE ' + lc.wave + ' CLEAR +' + lc.awarded + ' INTEL (' + lc.base + '+' + lc.depth + '+' + lc.elite + ')' + gLine
+                    : ('WAVE ' + lc.wave + ' CLEAR +0 INTEL \u2014 LOCKED (no-intel run)' + (gtr && gtr.awardedIntel > 0 ? ' \u00b7 TERRITORY +' + gtr.awardedIntel + ' INTEL' : '')));
             } else {
                 setHtml('shop-intel-' + suffix, '');
             }
@@ -72165,6 +73476,18 @@ class Game {
 
         // Player 1 HUD updates (Top Bar Core Stats)
         setHtmlCached('ui-wave', this.extractionMode ? '—' : this.wave);
+        // GROUND CONTROL: territory share. The section is shown only while
+        // the feature is on; the value writes only when the integer changes.
+        {
+            const _gc = this.groundControl;
+            const _on = !!(_gc && _gc.enabled);
+            if (this._gcHudOn !== _on) {
+                this._gcHudOn = _on;
+                const _w = document.getElementById('hud-ground-wrap');
+                if (_w) _w.classList.toggle('hidden', !_on);
+            }
+            if (_on) setHtmlCached('ui-ground', Math.round(_gc.ownedFraction() * 100) + '%');
+        }
         // PHASE 1: extraction's spawn budget is an endless sentinel -- show
         // live hostiles only there.
         setHtmlCached('ui-enemies', this.extractionMode ? this.enemies.length : (this.enemies.length + this.enemiesToSpawn));
@@ -80789,13 +82112,13 @@ class Game {
                 // panels/details, void dims, slab/glow bands, stars
                 // (vignette lives in the screen-space s container above w).
                 const sub = () => { const c = new R.Container(); w.addChild(c); return c; };
-                const wHaze = sub(), wZone = sub(), wGrid = sub(), wStatic = sub(), wVoid = sub(), wStar = sub();
+                const wHaze = sub(), wZone = sub(), wTerr = sub(), wGrid = sub(), wStatic = sub(), wVoid = sub(), wStar = sub();
                 const mk = (parent) => {
                     const g = new R.Graphics();
                     parent.addChild(g);
                     return g;
                 };
-                return { w, s, wHaze, wZone, wStatic, wVoid, gridG: mk(wGrid), voidG: mk(wVoid), starG: mk(wStar), staticG: mk(wStatic), topG: mk(wStatic), bevels: [], haze: [], zones: [], bands: [], vig: null, sig: null };
+                return { w, s, wHaze, wZone, wTerr, wStatic, wVoid, gridG: mk(wGrid), voidG: mk(wVoid), starG: mk(wStar), staticG: mk(wStatic), topG: mk(wStatic), bevels: [], haze: [], zones: [], bands: [], vig: null, sig: null, groundSp: null };
             });
         }
         const FH = this._pixiFloorH[h];
@@ -80805,6 +82128,8 @@ class Game {
             this._pixiBuildFloorStatic(map, FH);
             FH.sig = { map, sig };
         }
+        // GROUND CONTROL: territory tiles between the zone tints and the grid.
+        this._pixiDrawGround(map, FH);
         const ez = cam.zoom + (cam.zoomPunch || 0) + (cam.recoilZoom || 0);
         const ox = h ? this.width / 2 : 0;
         const shX = cam._shX || 0, shY = cam._shY || 0;
@@ -81060,6 +82385,109 @@ class Game {
             } else if (FH.vig) {
                 FH.vig.visible = false;
             }
+        }
+    }
+    // GROUND CONTROL: the territory texture -- one shared bake canvas
+    // (GroundControl.flushBake, redrawn only for changed cells), one sprite
+    // per split-screen half, inside the floor twin between the zone tints and
+    // the grid lines. The sprite inherits the floor container's depth, so
+    // _pixiWorldOrder is untouched. `pixiLayer_ground === false` hides it
+    // (A/B kill switch); the canvas twin lives in drawFloorCanvas.
+    _pixiDrawGround(map, FH) {
+        const gc = this.groundControl;
+        const on = !!(gc && gc.enabled && this.pixiLayer_ground !== false);
+        if (!on) {
+            if (FH.groundSp) FH.groundSp.visible = false;
+            return;
+        }
+        const R = window.PIXI;
+        const liquid = !!GROUND_CONTROL_TUNING.LIQUID_STYLE;
+        if (this._gcTexFor !== gc || !this._gcTex ||
+            this._gcBakeW !== gc.bake.width || this._gcBakeH !== gc.bake.height ||
+            this._gcTexLiquid !== liquid) {
+            // New run (or first use, or a style A/B flip): own texture. Liquid
+            // bakes smooth gradients -> linear filtering; the legacy style
+            // stays nearest so squares stay crisp. The dimension/style guards
+            // catch rebakes the dev toggle resizes under us.
+            try { if (this._gcTex) this._gcTex.destroy(true); } catch (e) {}
+            this._gcTex = R.Texture.from(gc.ensureBake());
+            try { this._gcTex.source.scaleMode = liquid ? 'linear' : 'nearest'; } catch (e) {}
+            this._gcTexFor = gc;
+            this._gcBakeW = gc.bake.width;
+            this._gcBakeH = gc.bake.height;
+            this._gcTexLiquid = liquid;
+        } else if (gc.flushBake()) {
+            try { this._gcTex.source.update(); } catch (e) {}
+        }
+        // Pool layer (liquid only): one smooth-contour canvas under the
+        // per-cell transient bake. ensurePool() doubles as the rebuild
+        // signal for the texture bookkeeping.
+        if (liquid && gc.ensurePool()) {
+            if (!this._gcPoolTex || this._gcPoolW !== gc.poolCv.width || this._gcPoolH !== gc.poolCv.height) {
+                try { if (this._gcPoolTex) this._gcPoolTex.destroy(true); } catch (e) {}
+                this._gcPoolTex = R.Texture.from(gc.poolCv);
+                try { this._gcPoolTex.source.scaleMode = 'linear'; } catch (e) {}
+                this._gcPoolW = gc.poolCv.width;
+                this._gcPoolH = gc.poolCv.height;
+            } else {
+                try { this._gcPoolTex.source.update(); } catch (e) {}
+            }
+        }
+        if (!FH.groundSp) {
+            FH.groundPool = new R.Sprite(this._gcPoolTex);
+            FH.groundPool.anchor.set(0, 0);
+            FH.wTerr.addChild(FH.groundPool);   // pool under the transient bake
+            FH.groundSp = new R.Sprite(this._gcTex);
+            FH.groundSp.anchor.set(0, 0);
+            FH.wTerr.addChild(FH.groundSp);
+            FH.groundRing = new R.Graphics();
+            FH.groundRing.visible = false;
+            FH.wTerr.addChild(FH.groundRing);
+        }
+        if (liquid && this._gcPoolTex) {
+            FH.groundPool.texture = this._gcPoolTex;
+            FH.groundPool.scale.set(gc.cell / gc.poolPx, gc.cell / gc.poolPx);
+            FH.groundPool.visible = true;
+        } else if (FH.groundPool.visible) {
+            FH.groundPool.visible = false;
+        }
+        FH.groundSp.texture = this._gcTex;
+        FH.groundSp.scale.set(gc.cell / gc.bakePx, gc.cell / gc.bakePx);
+        FH.groundSp.visible = true;
+        // Capture ripple (both twins): a fast fill flash under three
+        // staggered expanding rings over ~RIPPLE_S of game time (pause-
+        // frozen), sized by the area taken. Pixi Graphics has no radial
+        // gradient, so the flash is layered circles; the canvas twin uses a
+        // true radial gradient (same read, superset).
+        const ring = this._gcRing;
+        const G = FH.groundRing;
+        const DUR = GROUND_CONTROL_TUNING.RIPPLE_S;
+        if (ring) {
+            const age = (this.gameTime || 0) - ring.t0;
+            if (age >= 0 && age < DUR) {
+                G.clear();
+                const ff = age / (DUR * 0.34);
+                if (ff < 1) {
+                    const fr = 30 + ff * ring.r * 0.55;
+                    for (let k = 4; k >= 1; k--) {
+                        G.circle(ring.x, ring.y, fr * (k / 4));
+                        G.fill({ color: 0x39ff14, alpha: 0.055 * (1 - ff) });
+                    }
+                }
+                for (let k = 0; k < 3; k++) {
+                    const a2 = age - k * 0.085;
+                    const life = DUR - k * 0.085;
+                    if (a2 < 0 || a2 >= life) continue;
+                    const f = a2 / life;
+                    G.circle(ring.x, ring.y, 34 + f * ring.r * (1 - k * 0.14));
+                    G.stroke({ width: k === 0 ? 3 : 2, color: 0x39ff14, alpha: (k === 0 ? 0.9 : 0.55) * (1 - f) });
+                }
+                G.visible = true;
+            } else {
+                G.visible = false;
+            }
+        } else if (G.visible) {
+            G.visible = false;
         }
     }
     _pixiBuildFloorStatic(map, FH) {
@@ -84661,6 +86089,11 @@ class Game {
         // ENEMY BASE ARC slice 5b: nest-bounty pay across this run.
         // Informational -- the total already count-ups above.
         if (L.nestBountyIntel > 0) rows.push(['BASE BOUNTY', '+' + L.nestBountyIntel + ' INTEL']);
+        // GROUND CONTROL: territory run stats -- peak share held and the intel
+        // the layer paid this run. Informational; the intel total count-ups above.
+        if ((this._gcPeakPct || 0) > 0 || (this._gcIntelTotal || 0) > 0) {
+            rows.push(['TERRITORY HELD', Math.round(this._gcPeakPct || 0) + '% PEAK · +' + (this._gcIntelTotal || 0) + ' INTEL']);
+        }
         // EVAC STAKE FIX: mode-issued starting cash never converts (see
         // completeExtraction) -- show the withheld stake so a lean payout
         // reads as policy, not as a bug. Renders even when nothing
